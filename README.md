@@ -10,6 +10,8 @@ Ce dépôt contient une petite application d'exemple et tout ce qu'il faut pour 
 
 J'ai utilisé ce type de déploiement pour mettre en ligne [skulvicv.cloud](https://skulvicv.cloud), une plateforme de recrutement, sur un **VPS OVHcloud**. Le site est servi en HTTPS.
 
+[![Page d'accueil de skulvicv.cloud](images/exemple-skulvi.png)](https://skulvicv.cloud)
+
 **Sommaire**
 
 1. [Lancer l'application avec Docker](#1-lancer-lapplication-avec-docker)
