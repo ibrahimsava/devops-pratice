@@ -1,0 +1,16 @@
+name: mon-app
+
+services:
+  back:
+    image: mon-app-back:${TAG:-local}
+    build: ./back
+    restart: unless-stopped
+
+  front:
+    image: mon-app-front:${TAG:-local}
+    build: ./front
+    ports:
+      - "${PORT:-8080}:80"
+    depends_on:
+      - back
+    restart: unless-stopped

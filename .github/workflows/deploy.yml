@@ -1,0 +1,80 @@
+name: Déploiement
+
+# Se lance à chaque push sur la branche "production"
+on:
+  push:
+    branches: [production]
+
+# Le workflow a seulement besoin de lire le code
+permissions:
+  contents: read
+
+# Un seul déploiement à la fois
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v7
+
+      - name: Installer Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Tester l'API
+        working-directory: back
+        run: mvn -B verify
+
+  deploiement:
+    name: Déploiement
+    needs: tests # ne démarre que si les tests passent
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TAG: ${{ github.sha }} # version des images = numéro du commit
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v7
+
+      - name: Construire les images Docker
+        run: docker compose build
+
+      - name: Préparer la connexion SSH
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          SSH_USER: ${{ vars.SSH_USER }}
+          SSH_PORT: ${{ vars.SSH_PORT }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
+          printf 'Host serveur\n  HostName %s\n  User %s\n  Port %s\n  IdentityFile ~/.ssh/deploy_key\n' \
+            "$SSH_HOST" "$SSH_USER" "${SSH_PORT:-22}" > ~/.ssh/config
+          chmod 600 ~/.ssh/*
+          ssh serveur "echo Connexion SSH réussie"
+
+      - name: Envoyer les images sur le serveur
+        run: |
+          docker save "mon-app-back:$TAG" "mon-app-front:$TAG" | gzip | ssh serveur "gunzip | docker load"
+          scp compose.yaml serveur:/opt/mon-app/compose.yaml
+
+      - name: Démarrer la nouvelle version
+        run: |
+          printf 'TAG=%s\nPORT=80\n' "$TAG" | ssh serveur "cat > /opt/mon-app/.env"
+          ssh serveur "cd /opt/mon-app && docker compose up -d --no-build"
+
+      - name: Vérifier que l'application répond
+        run: |
+          ssh serveur "curl --fail --silent --show-error --retry 15 --retry-delay 2 --retry-connrefused http://localhost/api/hello"

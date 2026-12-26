@@ -1,169 +1,273 @@
-# DevOps en pratique : Java et Angular
+# Déploiement automatique avec GitHub Actions et Docker
 
-Mes notes pour passer d'un projet qui tourne sur mon PC à une application en ligne. Le fil conducteur est toujours le même : une API **Spring Boot** et une interface **Angular**.
+Un `git push` sur la branche `production`, et l'application **Spring Boot + Angular** est testée, construite et mise en ligne sur le serveur. Sans autre manipulation.
 
-| Guide | Quand le lire |
-|---|---|
-| **Avec Docker** (cette page) | Pour lancer toute l'application avec une seule commande |
-| [Sur un serveur Linux](DEPLOYMENT_PROCESS.md) ([PDF](files/process_deploy_exemple_java_angular.pdf)) | Pour installer l'application directement sur un serveur, sans conteneur |
+![Du push à la mise en ligne : tests, construction des images, envoi par SSH, démarrage sur le serveur](images/schema-pipeline.png)
 
-Les captures viennent d'une petite application de démonstration, installée en suivant ce guide.
+Ce dépôt contient une petite application d'exemple et tout ce qu'il faut pour la déployer. Pour un autre projet, voir [Adapter à son projet](#adapter-à-son-projet).
 
-## Docker en trois mots
+**Sommaire**
 
-- **Dockerfile** : la recette. Elle décrit comment construire l'application.
-- **Image** : le résultat de la recette. Elle contient l'application et tout ce qu'il lui faut pour tourner.
-- **Conteneur** : une image en cours d'exécution.
-
-L'intérêt : la même image tourne à l'identique sur mon PC, chez un collègue et sur le serveur. Personne n'a besoin d'installer Java ou Node.js pour lancer le projet.
-
-## Prérequis
-
-[Docker Desktop](https://docs.docker.com/get-started/get-docker/) sous Windows et macOS, ou Docker Engine sous Linux. Pour vérifier :
-
-```bash
-docker --version
-docker compose version
-```
+1. [Lancer l'application avec Docker](#1-lancer-lapplication-avec-docker)
+2. [Préparer le serveur](#2-préparer-le-serveur)
+3. [Créer la clé SSH](#3-créer-la-clé-ssh)
+4. [Ajouter les secrets et les variables dans GitHub](#4-ajouter-les-secrets-et-les-variables-dans-github)
+5. [Comprendre le workflow](#5-comprendre-le-workflow)
+6. [Déployer](#6-déployer)
+7. [Revenir à la version précédente](#7-revenir-à-la-version-précédente)
+8. [Dépannage](#8-dépannage)
 
 ## Organisation du projet
 
 ```text
-mon-app/
-├── compose.yaml
-├── back/                 # projet Spring Boot (Maven)
-│   ├── Dockerfile
-│   ├── .dockerignore     # contient : target
-│   ├── pom.xml
-│   └── src/
-└── front/                # projet Angular nommé "front"
+.
+├── .github/workflows/deploy.yml   # le déploiement automatique
+├── compose.yaml                   # lance les deux conteneurs ensemble
+├── back/                          # API Spring Boot
+│   └── Dockerfile
+└── front/                         # interface Angular
     ├── Dockerfile
-    ├── .dockerignore     # contient : node_modules et dist
-    ├── nginx.conf
-    ├── package.json
-    └── src/
+    └── nginx.conf                 # sert Angular et transmet /api/ au back
 ```
 
-## 1. L'image de l'API Spring Boot
+## 1. Lancer l'application avec Docker
 
-Fichier `back/Dockerfile` :
+![Un Dockerfile devient une image, puis un conteneur](images/schema-docker.png)
 
-```dockerfile
-# Étape 1 : compiler avec Maven
-FROM maven:3.9-eclipse-temurin-21 AS build
-WORKDIR /src
-COPY pom.xml .
-RUN mvn -q dependency:go-offline
-COPY src ./src
-RUN mvn -q package -DskipTests
+- Le **Dockerfile** décrit comment construire l'application. Il y en a un pour l'[API](back/Dockerfile) et un pour l'[interface](front/Dockerfile).
+- L'**image** est le résultat. La même image tourne à l'identique sur mon PC et sur le serveur.
+- Le **conteneur** est une image en marche.
+- **Docker Compose** démarre les deux conteneurs ensemble, à partir de [compose.yaml](compose.yaml).
 
-# Étape 2 : ne garder que Java et le .jar
-FROM eclipse-temurin:21-jre
-WORKDIR /app
-COPY --from=build /src/target/*.jar app.jar
-USER 1001
-EXPOSE 8080
-ENTRYPOINT ["java", "-jar", "app.jar"]
-```
-
-Deux points à retenir :
-
-- Le `pom.xml` est copié avant le code. Tant qu'il ne change pas, Docker réutilise les dépendances déjà téléchargées.
-- `-DskipTests` suppose que les tests sont lancés ailleurs, par exemple dans l'intégration continue.
-
-## 2. L'image de l'interface Angular
-
-Fichier `front/Dockerfile` :
-
-```dockerfile
-# Étape 1 : construire l'interface avec Node.js
-FROM node:24-alpine AS build
-WORKDIR /src
-COPY package*.json ./
-RUN npm ci
-COPY . .
-RUN npm run build
-
-# Étape 2 : servir les fichiers générés avec Nginx
-FROM nginx:stable-alpine
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=build /src/dist/front/browser /usr/share/nginx/html
-EXPOSE 80
-```
-
-Dans `dist/front/browser`, `front` est le nom du projet Angular. Le sous-dossier `browser` existe avec les projets créés depuis Angular 17.
-
-Fichier `front/nginx.conf` :
-
-```nginx
-server {
-    listen 80;
-    root /usr/share/nginx/html;
-
-    # Les routes Angular n'existent pas sur le disque : on renvoie index.html
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
-
-    # "back" est le nom du service dans compose.yaml
-    location /api/ {
-        proxy_pass http://back:8080;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-}
-```
-
-L'interface appelle l'API avec une adresse relative, comme `/api/hello`. Tout passe par la même adresse, donc il n'y a pas de CORS à configurer.
-
-## 3. Tout lancer ensemble
-
-Fichier `compose.yaml` :
-
-```yaml
-services:
-  back:
-    build: ./back
-    restart: unless-stopped
-
-  front:
-    build: ./front
-    ports:
-      - "8080:80"
-    depends_on:
-      - back
-    restart: unless-stopped
-```
-
-Seule l'interface est exposée. L'API reste joignable uniquement à travers Nginx.
+Avec [Docker Desktop](https://docs.docker.com/get-started/get-docker/) installé et démarré, à la racine du projet :
 
 ```bash
 docker compose up -d --build
+docker compose ps
 ```
 
-Les deux conteneurs doivent être démarrés, et l'API doit répondre à travers Nginx :
+![Les images sont construites, les conteneurs tournent et l'API répond](images/docker-local.png)
 
-![Les conteneurs back et front démarrés, et la réponse de l'API](images/docker-conteneurs.png)
+L'application s'affiche sur <http://localhost:8080> :
 
-L'application répond sur <http://localhost:8080> :
+![La page Angular affiche le message renvoyé par Spring Boot](images/application.png)
 
-![La page Angular affiche le message renvoyé par Spring Boot](images/application-docker.png)
+Si cette étape fonctionne sur le PC, les images fonctionneront aussi sur le serveur. Pour arrêter : `docker compose down`.
 
-## Commandes utiles
+## 2. Préparer le serveur
 
-| Besoin | Commande |
+À faire une seule fois, sur un serveur **Ubuntu 24.04**, avec un compte qui a les droits `sudo`.
+
+**Installer Docker :**
+
+```bash
+sudo apt update
+sudo apt install -y docker.io docker-compose-v2 curl
+sudo systemctl enable --now docker
+```
+
+![Docker et Docker Compose sont installés, le service est actif](images/serveur-docker.png)
+
+**Créer un compte réservé au déploiement**, et le dossier de l'application :
+
+```bash
+sudo adduser --disabled-password --gecos "" deploy
+sudo usermod -aG docker deploy
+sudo mkdir -p /opt/mon-app
+sudo chown deploy:deploy /opt/mon-app
+```
+
+![Le compte deploy appartient au groupe docker et possède le dossier /opt/mon-app](images/serveur-compte.png)
+
+Ce compte n'a pas de mot de passe : on s'y connecte seulement avec la clé SSH de l'étape suivante.
+
+> **Attention :** appartenir au groupe `docker` donne presque les mêmes pouvoirs que `root`. La clé de ce compte doit donc rester secrète.
+
+**Ouvrir les ports** 22 (SSH) et 80 (web) dans le pare-feu de l'hébergeur.
+
+## 3. Créer la clé SSH
+
+GitHub doit pouvoir se connecter au serveur sans mot de passe. On crée pour cela une paire de clés réservée au déploiement.
+
+![La clé privée va dans GitHub, la clé publique va sur le serveur](images/schema-cles.png)
+
+**Sur le PC**, dans PowerShell ou un terminal :
+
+```bash
+cd ~/.ssh
+ssh-keygen -t ed25519 -C github-actions -f mon-app-deploy
+```
+
+Si le dossier `.ssh` n'existe pas, le créer d'abord avec `mkdir ~/.ssh`. Quand une *passphrase* est demandée, appuyer deux fois sur **Entrée** : GitHub ne pourrait pas la saisir.
+
+![Création de la paire de clés](images/cle-ssh.png)
+
+**Donner la clé publique au serveur.** L'afficher sur le PC et la copier :
+
+```bash
+cat mon-app-deploy.pub
+```
+
+Puis, **sur le serveur**, la coller à la place de `CLE_PUBLIQUE` :
+
+```bash
+sudo install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
+echo 'CLE_PUBLIQUE' | sudo tee -a /home/deploy/.ssh/authorized_keys
+sudo chown deploy:deploy /home/deploy/.ssh/authorized_keys
+sudo chmod 600 /home/deploy/.ssh/authorized_keys
+```
+
+**Tester depuis le PC**, avec l'adresse du serveur :
+
+```bash
+ssh -i mon-app-deploy deploy@ADRESSE_DU_SERVEUR "docker ps"
+```
+
+Une liste de conteneurs, même vide, confirme que la clé et Docker fonctionnent.
+
+## 4. Ajouter les secrets et les variables dans GitHub
+
+Dans le dépôt GitHub : **Settings → Secrets and variables → Actions**.
+
+- Un **secret** est chiffré et masqué dans les journaux. Pour tout ce qui est sensible.
+- Une **variable** reste lisible. Pour la configuration ordinaire.
+
+**Onglet Secrets**, bouton **New repository secret** :
+
+| Nom | Valeur |
 |---|---|
-| Voir l'état des conteneurs | `docker compose ps` |
-| Suivre les logs de l'API | `docker compose logs -f back` |
-| Reconstruire après une modification | `docker compose up -d --build` |
-| Tout arrêter | `docker compose down` |
+| `SSH_HOST` | L'adresse IP ou le nom de domaine du serveur |
+| `SSH_PRIVATE_KEY` | Tout le contenu du fichier `mon-app-deploy`, lignes `BEGIN` et `END` comprises |
+| `SSH_KNOWN_HOSTS` | La ligne affichée par `ssh-keyscan -t ed25519 ADRESSE_DU_SERVEUR` |
 
-## En cas de problème
+**Onglet Variables**, bouton **New repository variable** :
 
-- **Erreur 502 sur `/api/`** : l'API n'a pas fini de démarrer ou s'est arrêtée. Regarder ses logs.
-- **Page d'accueil de Nginx à la place de l'application** : le chemin `dist/...` du Dockerfile ne correspond pas au projet Angular.
-- **`port is already allocated`** : le port 8080 est déjà pris. Changer le premier nombre, par exemple `"8085:80"`.
+| Nom | Valeur |
+|---|---|
+| `SSH_USER` | `deploy` |
+| `SSH_PORT` | `22`, ou le port SSH du serveur s'il est différent |
+
+Pour copier la clé privée sans oublier un caractère, sous Windows :
+
+```powershell
+Get-Content mon-app-deploy | Set-Clipboard
+```
+
+`SSH_KNOWN_HOSTS` est l'empreinte du serveur. Elle évite que GitHub envoie l'application à une machine qui se ferait passer pour lui. Pour la vérifier, comparer la partie qui commence par `AAAA` avec celle affichée sur le serveur par `cat /etc/ssh/ssh_host_ed25519_key.pub`. Avec un port différent de 22, ajouter `-p PORT` à `ssh-keyscan`.
+
+> **Ne jamais mettre la clé privée dans le code**, même dans un dépôt privé. Si elle a été publiée, la retirer de `authorized_keys` et en créer une nouvelle.
+
+## 5. Comprendre le workflow
+
+GitHub lit automatiquement les fichiers placés dans `.github/workflows/`, à la racine du dépôt. Le fichier complet est [deploy.yml](.github/workflows/deploy.yml). En voici les parties importantes.
+
+**Quand se lance-t-il ?** Seulement lors d'un push sur `production`. Un push sur `main` ne déploie rien.
+
+```yaml
+on:
+  push:
+    branches: [production]
+```
+
+**Dans quel ordre ?** Le déploiement attend la réussite des tests grâce à `needs`.
+
+```yaml
+jobs:
+  tests:
+    # mvn verify
+  deploiement:
+    needs: tests
+```
+
+**Comment utilise-t-il la configuration ?** Les secrets se lisent avec `secrets`, les variables avec `vars`.
+
+```yaml
+env:
+  SSH_HOST: ${{ secrets.SSH_HOST }}
+  SSH_USER: ${{ vars.SSH_USER }}
+```
+
+**Que fait le déploiement ?**
+
+| Étape | Rôle |
+|---|---|
+| Construire les images Docker | Chaque image porte le numéro du commit, donc on sait toujours quelle version tourne |
+| Préparer la connexion SSH | Écrit la clé sur la machine temporaire de GitHub, détruite à la fin |
+| Envoyer les images sur le serveur | Les images passent directement par SSH, sans compte Docker Hub |
+| Démarrer la nouvelle version | `docker compose up -d` remplace les anciens conteneurs |
+| Vérifier que l'application répond | Appelle `/api/hello`. Sans réponse, le déploiement est marqué en échec |
+
+## 6. Déployer
+
+**La première fois**, créer la branche `production` :
+
+```bash
+git switch -c production
+git push -u origin production
+git switch main
+```
+
+**Ensuite**, travailler sur `main`, puis mettre en ligne quand tout est prêt :
+
+```bash
+git push origin main
+git push origin main:production
+```
+
+La seconde commande envoie `main` sur `production`, ce qui lance le déploiement. On le suit dans l'onglet **Actions** du dépôt. Le journal affiche ceci :
+
+![Journal des étapes du déploiement](images/deploiement-etapes.png)
+
+Les quelques erreurs `502` sont normales : Spring Boot met quelques secondes à démarrer et la vérification réessaie. L'application est donc brièvement indisponible à chaque déploiement.
+
+Sur le serveur, les conteneurs utilisent la nouvelle version :
+
+![Les conteneurs tournent sur le serveur avec la version déployée](images/serveur-production.png)
+
+L'application est en ligne sur `http://ADRESSE_DU_SERVEUR`. Avant une vraie mise en production, ajouter un nom de domaine et le HTTPS.
+
+*Les captures viennent d'un serveur de test. La version s'y appelle `demo2` ; en réel, c'est le numéro du commit.*
+
+## 7. Revenir à la version précédente
+
+**Méthode normale :** annuler le dernier commit et redéployer.
+
+```bash
+git revert HEAD
+git push origin main
+git push origin main:production
+```
+
+**En urgence**, directement sur le serveur, avec le compte `deploy`. Les anciennes images y sont encore :
+
+```bash
+cd /opt/mon-app
+docker images mon-app-back     # repérer le TAG précédent
+nano .env                      # remplacer la valeur de TAG
+docker compose up -d --no-build
+```
+
+## 8. Dépannage
+
+| Message ou symptôme | Cause probable | Solution |
+|---|---|---|
+| Rien ne se lance dans Actions | Le push n'est pas sur `production` | `git push origin main:production` |
+| `Permission denied (publickey)` | La clé publique manque sur le serveur, ou la clé privée est mal copiée | Refaire le test de l'étape 3, puis recréer `SSH_PRIVATE_KEY` |
+| `Host key verification failed` | `SSH_KNOWN_HOSTS` est vide ou ne correspond pas au serveur | Relancer `ssh-keyscan` et vérifier l'empreinte |
+| `Connection timed out` | Mauvaise adresse, ou port 22 fermé | Vérifier `SSH_HOST` et le pare-feu de l'hébergeur |
+| `permission denied` avec `docker.sock` | `deploy` n'est pas dans le groupe `docker` | `sudo usermod -aG docker deploy` |
+| `port is already allocated` | Un autre programme utilise le port 80 | L'arrêter, ou changer `PORT=80` dans `deploy.yml` |
+| `exec format error` | Serveur ARM, images construites pour x86 | Utiliser `runs-on: ubuntu-24.04-arm` pour le job `deploiement` |
+| Erreur 502 qui dure | L'API ne démarre pas | Sur le serveur : `cd /opt/mon-app && docker compose logs back` |
+| Disque plein | Les anciennes images s'accumulent | `docker image prune -a` supprime **toutes** les images inutilisées du serveur |
+
+## Adapter à son projet
+
+1. Copier `.github/`, `compose.yaml`, les deux `Dockerfile`, les deux `.dockerignore` et `front/nginx.conf`.
+2. Remplacer `mon-app` par le nom du projet dans `compose.yaml` et `deploy.yml`.
+3. Dans `front/Dockerfile`, remplacer `front` dans `dist/front/browser` par le nom du projet Angular.
+4. Dans `deploy.yml`, remplacer `/api/hello` par une adresse publique de l'API.
+5. Vérifier que les versions de Java et de Node.js correspondent à celles du projet.
 
 ---
 
