@@ -6,6 +6,10 @@ Un `git push` sur la branche `production`, et l'application **Spring Boot + Angu
 
 Ce dépôt contient une petite application d'exemple et tout ce qu'il faut pour la déployer. Pour un autre projet, voir [Adapter à son projet](#adapter-à-son-projet).
 
+## Exemple réel
+
+J'ai utilisé ce type de déploiement pour mettre en ligne [skulvicv.cloud](https://skulvicv.cloud), une plateforme de recrutement, sur un **VPS OVHcloud**. Le site est servi en HTTPS.
+
 **Sommaire**
 
 1. [Lancer l'application avec Docker](#1-lancer-lapplication-avec-docker)
