@@ -91,6 +91,8 @@ GitHub doit pouvoir se connecter au serveur sans mot de passe. On crée pour cel
 
 ![La clé privée va dans GitHub, la clé publique va sur le serveur](images/schema-cles.png)
 
+> **En clair :** la clé publique est comme un **cadenas** posé sur le serveur, et la clé privée est la **clé** qui l'ouvre. On donne la clé privée à GitHub pour qu'il puisse entrer, et à personne d'autre.
+
 **Sur le PC**, dans PowerShell ou un terminal :
 
 ```bash
@@ -153,7 +155,9 @@ Pour copier la clé privée sans oublier un caractère, sous Windows :
 Get-Content mon-app-deploy | Set-Clipboard
 ```
 
-`SSH_KNOWN_HOSTS` est l'empreinte du serveur. Elle évite que GitHub envoie l'application à une machine qui se ferait passer pour lui. Pour la vérifier, comparer la partie qui commence par `AAAA` avec celle affichée sur le serveur par `cat /etc/ssh/ssh_host_ed25519_key.pub`. Avec un port différent de 22, ajouter `-p PORT` à `ssh-keyscan`.
+> **En clair :** `SSH_KNOWN_HOSTS` est la **carte d'identité du serveur**. GitHub la contrôle avant d'envoyer l'application, pour être sûr de parler à la bonne machine.
+
+Pour vérifier cette valeur, comparer la partie qui commence par `AAAA` avec celle affichée sur le serveur par `cat /etc/ssh/ssh_host_ed25519_key.pub`. Avec un port différent de 22, ajouter `-p PORT` à `ssh-keyscan`.
 
 > **Ne jamais mettre la clé privée dans le code**, même dans un dépôt privé. Si elle a été publiée, la retirer de `authorized_keys` et en créer une nouvelle.
 
@@ -214,7 +218,9 @@ git push origin main
 git push origin main:production
 ```
 
-La seconde commande envoie `main` sur `production`, ce qui lance le déploiement. On le suit dans l'onglet **Actions** du dépôt. Le journal affiche ceci :
+> **En clair :** `main:production` se lit « de `main` vers `production` ». La seconde commande envoie le `main` du PC sur la branche `production` de GitHub, et c'est ce qui lance le déploiement.
+
+On le suit dans l'onglet **Actions** du dépôt. Le journal affiche ceci :
 
 ![Journal des étapes du déploiement](images/deploiement-etapes.png)
 
